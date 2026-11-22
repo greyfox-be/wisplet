@@ -522,11 +522,15 @@
     contextMenu = { x: e.clientX, y: e.clientY, app: null, group: null };
   }
 
-  // Anchor the menu on the side of the cursor that has the most room.
-  function contextMenuPosition({ x, y }: { x: number; y: number }): string {
-    const horizontal = x > window.innerWidth / 2 ? `right: ${window.innerWidth - x}px` : `left: ${x}px`;
-    const vertical = y > window.innerHeight / 2 ? `bottom: ${window.innerHeight - y}px` : `top: ${y}px`;
-    return `${horizontal}; ${vertical};`;
+  // Open at the cursor; flip to the other side only if the menu would overflow the viewport.
+  function placeAtCursor(node: HTMLElement, pos: { x: number; y: number }) {
+    const place = ({ x, y }: { x: number; y: number }) => {
+      const { offsetWidth: w, offsetHeight: h } = node;
+      node.style.left = `${x + w > window.innerWidth ? Math.max(0, x - w) : x}px`;
+      node.style.top = `${y + h > window.innerHeight ? Math.max(0, y - h) : y}px`;
+    };
+    place(pos);
+    return { update: place };
   }
 
   function requestDelete(app: App) {
@@ -995,7 +999,7 @@
         oncontextmenu={(e) => { e.preventDefault(); contextMenu = null; }}
         role="presentation"
       ></div>
-      <div class="ctx-menu" style={contextMenuPosition(contextMenu)}>
+      <div class="ctx-menu" use:placeAtCursor={contextMenu}>
         {#if contextMenu.app}
           <button onclick={() => openEditEditor(contextMenu!.app!)}>
             {contextMenu.app.type === "folder" ? "Modifier le dossier" : "Modifier"}
