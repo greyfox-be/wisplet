@@ -522,6 +522,13 @@
     contextMenu = { x: e.clientX, y: e.clientY, app: null, group: null };
   }
 
+  // Anchor the menu on the side of the cursor that has the most room.
+  function contextMenuPosition({ x, y }: { x: number; y: number }): string {
+    const horizontal = x > window.innerWidth / 2 ? `right: ${window.innerWidth - x}px` : `left: ${x}px`;
+    const vertical = y > window.innerHeight / 2 ? `bottom: ${window.innerHeight - y}px` : `top: ${y}px`;
+    return `${horizontal}; ${vertical};`;
+  }
+
   function requestDelete(app: App) {
     contextMenu = null;
     pendingDelete = app;
@@ -988,7 +995,7 @@
         oncontextmenu={(e) => { e.preventDefault(); contextMenu = null; }}
         role="presentation"
       ></div>
-      <div class="ctx-menu" style="left: {contextMenu.x}px; top: {contextMenu.y}px;">
+      <div class="ctx-menu" style={contextMenuPosition(contextMenu)}>
         {#if contextMenu.app}
           <button onclick={() => openEditEditor(contextMenu!.app!)}>
             {contextMenu.app.type === "folder" ? "Modifier le dossier" : "Modifier"}
