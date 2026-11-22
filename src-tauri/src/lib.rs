@@ -207,10 +207,14 @@ fn extract_icon_png(path: &str) -> Result<Vec<u8>, String> {
         CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
         BITMAPINFOHEADER, DIB_RGB_COLORS, HDC,
     };
-    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+    use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+    use windows::Win32::UI::Shell::{
+        SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_SYSICONINDEX, SHIL_JUMBO,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 
-    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    // SHGFI_SYSICONINDEX rejects forward slashes.
+    let wide: Vec<u16> = path.replace('/', "\\").encode_utf16().chain(std::iter::once(0)).collect();
     let mut shfi = SHFILEINFOW::default();
     let ok = unsafe {
         SHGetFileInfoW(
@@ -218,13 +222,18 @@ fn extract_icon_png(path: &str) -> Result<Vec<u8>, String> {
             Default::default(),
             Some(&mut shfi),
             std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
+            SHGFI_SYSICONINDEX,
         )
     };
-    if ok == 0 || shfi.hIcon.0.is_null() {
+    if ok == 0 {
         return Err("Aucune icône trouvée pour ce fichier".to_string());
     }
-    let hicon = shfi.hIcon;
+    // Jumbo list = 256 px; SHGFI_LARGEICON only gives 32 logical px, blurry in tiles.
+    let hicon = unsafe {
+        SHGetImageList::<IImageList>(SHIL_JUMBO as i32)
+            .and_then(|list| list.GetIcon(shfi.iIcon, ILD_TRANSPARENT.0))
+    }
+    .map_err(|e| e.to_string())?;
 
     let render = || -> Result<Vec<u8>, String> {
         let mut info = ICONINFO::default();
@@ -306,6 +315,9 @@ fn extract_icon_png(path: &str) -> Result<Vec<u8>, String> {
             color.swap(i * 4, i * 4 + 2);
         }
 
+        // Exes without a 256 icon come back as their 48/32 icon in the jumbo's top-left corner.
+        let (w, h, color) = crop_to_top_left_icon(w, h, color);
+
         let mut out = Vec::new();
         {
             let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
@@ -322,6 +334,28 @@ fn extract_icon_png(path: &str) -> Result<Vec<u8>, String> {
         let _ = DestroyIcon(hicon);
     }
     result
+}
+
+#[cfg(target_os = "windows")]
+fn crop_to_top_left_icon(w: i32, h: i32, rgba: Vec<u8>) -> (i32, i32, Vec<u8>) {
+    let (mut max_x, mut max_y) = (0, 0);
+    for y in 0..h {
+        for x in 0..w {
+            if rgba[((y * w + x) * 4 + 3) as usize] != 0 {
+                max_x = max_x.max(x + 1);
+                max_y = max_y.max(y + 1);
+            }
+        }
+    }
+    let Some(size) = [16, 32, 48].into_iter().find(|&s| s < w && max_x <= s && max_y <= s) else {
+        return (w, h, rgba);
+    };
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        let row = (y * w * 4) as usize;
+        out.extend_from_slice(&rgba[row..row + (size * 4) as usize]);
+    }
+    (size, size, out)
 }
 
 // Extract an executable's icon as a PNG into Wisplet's icons dir, return its path.
@@ -767,7 +801,7 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
             let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
                 .tooltip("Wisplet — Alt+Space to toggle")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
