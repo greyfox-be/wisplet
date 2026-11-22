@@ -315,7 +315,7 @@ fn extract_icon_png(path: &str) -> Result<Vec<u8>, String> {
             color.swap(i * 4, i * 4 + 2);
         }
 
-        // Exes without a 256 icon come back as their 48/32 icon in the jumbo's top-left corner.
+        // Exes without a 256 icon come back as their largest smaller icon in the jumbo's top-left corner.
         let (w, h, color) = crop_to_top_left_icon(w, h, color);
 
         let mut out = Vec::new();
@@ -347,7 +347,7 @@ fn crop_to_top_left_icon(w: i32, h: i32, rgba: Vec<u8>) -> (i32, i32, Vec<u8>) {
             }
         }
     }
-    let Some(size) = [16, 32, 48].into_iter().find(|&s| s < w && max_x <= s && max_y <= s) else {
+    let Some(size) = [16, 24, 32, 48, 64, 96, 128].into_iter().find(|&s| s < w && max_x <= s && max_y <= s) else {
         return (w, h, rgba);
     };
     let mut out = Vec::with_capacity((size * size * 4) as usize);
