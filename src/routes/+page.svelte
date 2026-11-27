@@ -30,6 +30,7 @@
     bgMode: BgMode;
     fullscreen: boolean;
     groupOrder: string[];
+    groupLayout: string[][]; // group names per column, as placed by the user
     hotkey: string;
     accent: string;
   };
@@ -41,6 +42,7 @@
     bgMode: "mica",
     fullscreen: false,
     groupOrder: [],
+    groupLayout: [],
     hotkey: "Alt+Space",
     accent: "#8ab4ff",
   };
@@ -67,6 +69,7 @@
       // Migrate legacy bgMode values (acrylic/overlay → mica)
       if (parsed.bgMode !== "mica") parsed.bgMode = "mica";
       if (!Array.isArray(parsed.groupOrder)) parsed.groupOrder = [];
+      if (!Array.isArray(parsed.groupLayout) || !parsed.groupLayout.every(Array.isArray)) parsed.groupLayout = [];
       if (typeof parsed.hotkey !== "string" || !parsed.hotkey.trim()) parsed.hotkey = DEFAULT_SETTINGS.hotkey;
       if (typeof parsed.accent !== "string" || !isValidHex(parsed.accent)) parsed.accent = DEFAULT_SETTINGS.accent;
       return { ...DEFAULT_SETTINGS, ...parsed };
@@ -190,9 +193,10 @@
     });
   }
 
-  // ===== Drag & drop reordering of group sections =====
+  // ===== Drag & drop of group sections across columns =====
   let draggedGroup = $state<string | null>(null);
-  let dropTarget = $state<{ name: string; pos: "before" | "after" } | null>(null);
+  // `index` counts the column's cards excluding the dragged one.
+  let dropTarget = $state<{ col: number; index: number } | null>(null);
 
   function onGroupDragStart(e: DragEvent, name: string) {
     if (query.trim()) {
@@ -206,47 +210,34 @@
     }
   }
 
-  function onGroupDragOver(e: DragEvent, name: string) {
-    if (!draggedGroup || draggedGroup === name) return;
+  function onColumnDragOver(e: DragEvent, col: number) {
+    if (!draggedGroup) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-    const target = e.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const pos: "before" | "after" = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-    if (!dropTarget || dropTarget.name !== name || dropTarget.pos !== pos) {
-      dropTarget = { name, pos };
-    }
+    const cards = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(":scope > .card")]
+      .filter((c) => c.dataset.group !== draggedGroup);
+    const index = cards.filter((c) => {
+      const r = c.getBoundingClientRect();
+      return e.clientY > r.top + r.height / 2;
+    }).length;
+    if (dropTarget?.col !== col || dropTarget.index !== index) dropTarget = { col, index };
   }
 
-  function onGroupDragLeave(e: DragEvent, name: string) {
-    // Only clear if we're actually leaving (not entering a child)
+  function onColumnDragLeave(e: DragEvent, col: number) {
     const related = e.relatedTarget as Node | null;
     if (related && (e.currentTarget as Node).contains(related)) return;
-    if (dropTarget?.name === name) dropTarget = null;
+    if (dropTarget?.col === col) dropTarget = null;
   }
 
-  function onGroupDrop(e: DragEvent, name: string) {
+  function onColumnDrop(e: DragEvent) {
     e.preventDefault();
-    if (!draggedGroup || draggedGroup === name) {
-      draggedGroup = null;
-      dropTarget = null;
-      return;
+    const dragged = draggedGroup;
+    if (dragged && dropTarget) {
+      const layout = columns.map((c) => c.map((sec) => sec.name).filter((n) => n !== dragged));
+      layout[dropTarget.col].splice(dropTarget.index, 0, dragged);
+      settings.groupLayout = layout;
     }
-    const allNames = filteredSections.map((s) => s.name);
-    const current = settings.groupOrder.length
-      ? [...settings.groupOrder.filter((n) => allNames.includes(n)), ...allNames.filter((n) => !settings.groupOrder.includes(n))]
-      : [...allNames];
-    const from = current.indexOf(draggedGroup);
-    if (from === -1) return;
-    current.splice(from, 1);
-    let to = current.indexOf(name);
-    if (to === -1) return;
-    const pos = dropTarget?.pos ?? "before";
-    if (pos === "after") to += 1;
-    current.splice(to, 0, draggedGroup);
-    settings.groupOrder = current;
-    draggedGroup = null;
-    dropTarget = null;
+    onGroupDragEnd();
   }
 
   function onGroupDragEnd() {
@@ -254,8 +245,17 @@
     dropTarget = null;
   }
 
+  let dropMarker = $derived.by((): { before?: string; after?: string; emptyCol?: number } | null => {
+    if (!dropTarget || !draggedGroup) return null;
+    const others = (columns[dropTarget.col] ?? []).filter((sec) => sec.name !== draggedGroup);
+    if (others.length === 0) return { emptyCol: dropTarget.col };
+    if (dropTarget.index < others.length) return { before: others[dropTarget.index].name };
+    return { after: others[others.length - 1].name };
+  });
+
   function resetGroupOrder() {
     settings.groupOrder = [];
+    settings.groupLayout = [];
   }
 
   // ===== Hotkey rebind =====
@@ -555,20 +555,40 @@
     return groupApps(filtered);
   });
 
-  // Masonry: distribute sections to N columns by lowest current height
+  const sectionHeight = (sec: Section) => 56 + Math.ceil(sec.apps.length / 4) * 96 + 16;
+
+  // User layout kept as-is; only what no longer fits (fewer columns, new groups) goes to the shortest column.
   let columns = $derived.by(() => {
+    const layout = settings.groupLayout;
+    const byName = new Map(filteredSections.map((sec) => [sec.name, sec]));
     const cols: Section[][] = Array.from({ length: columnCount }, () => []);
-    const heights = new Array(columnCount).fill(0);
-    for (const s of filteredSections) {
-      const rows = Math.ceil(s.apps.length / 4);
-      const h = 56 + rows * 96;
-      let min = 0;
-      for (let i = 1; i < columnCount; i++) {
-        if (heights[i] < heights[min]) min = i;
+    const heights: number[] = new Array(columnCount).fill(0);
+    const place = (sec: Section, col: number) => {
+      cols[col].push(sec);
+      heights[col] += sectionHeight(sec);
+      byName.delete(sec.name);
+    };
+    const overflow: Section[] = [];
+    layout.forEach((names, col) => {
+      for (const name of names) {
+        const sec = byName.get(name);
+        if (!sec) continue;
+        if (col < columnCount) place(sec, col);
+        else {
+          overflow.push(sec);
+          byName.delete(name);
+        }
       }
-      cols[min].push(s);
-      heights[min] += h + 16;
+    });
+    // Wider than the saved layout: feed each extra column with the bottom of the tallest one.
+    for (let col = layout.length; layout.length > 0 && col < columnCount; col++) {
+      const from = heights.indexOf(Math.max(...heights));
+      if (cols[from].length < 2) break;
+      const sec = cols[from].pop()!;
+      heights[from] -= sectionHeight(sec);
+      place(sec, col);
     }
+    for (const sec of [...overflow, ...byName.values()]) place(sec, heights.indexOf(Math.min(...heights)));
     return cols;
   });
 
@@ -752,19 +772,24 @@
 
     <div class="columns" oncontextmenu={onEmptyContextMenu} role="presentation">
       {#each columns as col, ci (ci)}
-        <div class="column">
+        <div
+          class="column"
+          class:drop-empty={dropMarker?.emptyCol === ci}
+          role="list"
+          ondragover={(e) => onColumnDragOver(e, ci)}
+          ondragleave={(e) => onColumnDragLeave(e, ci)}
+          ondrop={onColumnDrop}
+        >
           {#each col as section (section.name)}
             <section
               class="card"
+              data-group={section.name}
               class:dragging={draggedGroup === section.name}
-              class:drop-before={dropTarget?.name === section.name && dropTarget.pos === "before"}
-              class:drop-after={dropTarget?.name === section.name && dropTarget.pos === "after"}
+              class:drop-before={dropMarker?.before === section.name}
+              class:drop-after={dropMarker?.after === section.name}
               aria-label={section.name}
               in:fade={{ duration: 220, delay: 40 * ci }}
               animate:flip={{ duration: 300, easing: quintOut }}
-              ondragover={(e) => onGroupDragOver(e, section.name)}
-              ondragleave={(e) => onGroupDragLeave(e, section.name)}
-              ondrop={(e) => onGroupDrop(e, section.name)}
               oncontextmenu={(e) => onCardContextMenu(e, section.name)}
             >
               <h3
@@ -974,14 +999,14 @@
           <section class="setting-group">
             <h3>Organisation</h3>
             <p class="setting-hint">
-              Glissez le titre d'un groupe pour réorganiser l'ordre d'affichage.
+              Glissez le titre d'un groupe vers la colonne et la position voulues.
             </p>
             <button
               class="btn-secondary"
               onclick={resetGroupOrder}
-              disabled={settings.groupOrder.length === 0}
+              disabled={settings.groupOrder.length === 0 && settings.groupLayout.length === 0}
             >
-              Réinitialiser l'ordre des groupes
+              Réinitialiser la disposition des groupes
             </button>
           </section>
 
@@ -1324,9 +1349,8 @@
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
+    grid-template-rows: minmax(100%, auto);
     gap: 12px;
-    align-content: start;
-    align-items: start;
   }
 
   .column {
@@ -1343,6 +1367,12 @@
     backdrop-filter: blur(20px);
     position: relative;
     transition: opacity 140ms ease;
+  }
+  .column.drop-empty::before {
+    content: "";
+    height: 56px;
+    border: 2px dashed rgba(var(--accent-rgb), 0.6);
+    border-radius: 14px;
   }
   .card.dragging { opacity: 0.4; }
   .card.drop-before::before,
