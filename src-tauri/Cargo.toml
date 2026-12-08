@@ -1,6 +1,6 @@
 [package]
 name = "wisplet"
-version = "0.5.0"
+version = "0.5.1"
 description = "Keyboard-first app launcher overlay for Windows 11"
 authors = ["Greyfox Consulting"]
 edition = "2021"
