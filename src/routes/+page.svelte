@@ -61,18 +61,21 @@
     return /^#[0-9a-f]{6}$/i.test(hex.trim());
   }
 
-  function loadSettings(): Settings {
+  function normalizeSettings(parsed: Record<string, unknown>): Settings {
+    // Migrate legacy bgMode values (acrylic/overlay → mica)
+    if (parsed.bgMode !== "mica") parsed.bgMode = "mica";
+    if (!Array.isArray(parsed.groupOrder)) parsed.groupOrder = [];
+    if (!Array.isArray(parsed.groupLayout) || !parsed.groupLayout.every(Array.isArray)) parsed.groupLayout = [];
+    if (typeof parsed.hotkey !== "string" || !parsed.hotkey.trim()) parsed.hotkey = DEFAULT_SETTINGS.hotkey;
+    if (typeof parsed.accent !== "string" || !isValidHex(parsed.accent)) parsed.accent = DEFAULT_SETTINGS.accent;
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  }
+
+  // Legacy store, only read until settings.json exists (WebView2 leveldb can corrupt on reboot).
+  function loadLegacySettings(): Settings {
     try {
       const raw = localStorage.getItem("wisplet.settings");
-      if (!raw) return { ...DEFAULT_SETTINGS };
-      const parsed = JSON.parse(raw);
-      // Migrate legacy bgMode values (acrylic/overlay → mica)
-      if (parsed.bgMode !== "mica") parsed.bgMode = "mica";
-      if (!Array.isArray(parsed.groupOrder)) parsed.groupOrder = [];
-      if (!Array.isArray(parsed.groupLayout) || !parsed.groupLayout.every(Array.isArray)) parsed.groupLayout = [];
-      if (typeof parsed.hotkey !== "string" || !parsed.hotkey.trim()) parsed.hotkey = DEFAULT_SETTINGS.hotkey;
-      if (typeof parsed.accent !== "string" || !isValidHex(parsed.accent)) parsed.accent = DEFAULT_SETTINGS.accent;
-      return { ...DEFAULT_SETTINGS, ...parsed };
+      return raw ? normalizeSettings(JSON.parse(raw)) : { ...DEFAULT_SETTINGS };
     } catch {
       return { ...DEFAULT_SETTINGS };
     }
@@ -84,7 +87,7 @@
   let visible = $state(false);
   let columnCount = $state(4);
   let loadError = $state<string | null>(null);
-  let settings = $state<Settings>(loadSettings());
+  let settings = $state<Settings>(loadLegacySettings());
   let settingsOpen = $state(false);
 
   // Hotkey state — `activeHotkey` mirrors what Rust actually registered (cascade
@@ -141,7 +144,9 @@
   // Persist settings
   $effect(() => {
     if (mounted) {
-      localStorage.setItem("wisplet.settings", JSON.stringify(settings));
+      invoke("save_settings", { settings: $state.snapshot(settings) }).catch((e) =>
+        console.warn("save_settings failed:", e),
+      );
     }
   });
 
@@ -652,6 +657,13 @@
     window.addEventListener("resize", updateColumnCount);
     window.addEventListener("contextmenu", blockContextMenu);
     window.addEventListener("keydown", blockBrowserKeys, { capture: true });
+
+    try {
+      const stored = await invoke<Record<string, unknown> | null>("load_settings");
+      if (stored) settings = normalizeSettings(stored);
+    } catch (e) {
+      console.warn("load_settings failed, keeping legacy settings:", e);
+    }
 
     await applyBg(settings.bgMode);
 

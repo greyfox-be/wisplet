@@ -183,18 +183,43 @@ fn load_apps() -> Result<Vec<App>, String> {
     Ok(apps)
 }
 
-#[tauri::command]
-fn save_apps(apps: Vec<App>) -> Result<(), String> {
-    let path = wisplet_apps_path().ok_or_else(|| "Cannot resolve home directory".to_string())?;
+// Temp file + rename: a crash or reboot mid-write can't leave a half-written file.
+fn write_json_atomic<T: serde::Serialize>(path: &PathBuf, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(&apps).map_err(|e| e.to_string())?;
-    // Atomic write: temp file + rename so a crash mid-write can't corrupt apps.json.
+    let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json).map_err(|e| format!("Cannot write {}: {}", tmp.display(), e))?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    Ok(())
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_apps(apps: Vec<App>) -> Result<(), String> {
+    let path = wisplet_apps_path().ok_or_else(|| "Cannot resolve home directory".to_string())?;
+    write_json_atomic(&path, &apps)
+}
+
+fn wisplet_settings_path() -> Option<PathBuf> {
+    wisplet_config_dir().map(|d| d.join("settings.json"))
+}
+
+// None = no file yet → the front migrates its legacy localStorage settings.
+#[tauri::command]
+fn load_settings() -> Result<Option<serde_json::Value>, String> {
+    let path = wisplet_settings_path().ok_or_else(|| "Cannot resolve home directory".to_string())?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    serde_json::from_str(&content).map(Some).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_settings(settings: serde_json::Value) -> Result<(), String> {
+    let path = wisplet_settings_path().ok_or_else(|| "Cannot resolve home directory".to_string())?;
+    write_json_atomic(&path, &settings)
 }
 
 // Render a file's shell icon (HICON) to a top-down RGBA PNG buffer using Win32
@@ -831,6 +856,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_apps,
             save_apps,
+            load_settings,
+            save_settings,
             inspect_app,
             expand_folders,
             launch_app,
