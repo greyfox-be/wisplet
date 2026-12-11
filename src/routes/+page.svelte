@@ -1082,6 +1082,9 @@
                 spellcheck="false"
                 autocomplete="off"
                 onkeydown={(e) => e.stopPropagation()}
+                onchange={() => {
+                  if (editorDraft && editorDraft.type !== 'folder' && editorDraft.path.trim()) inspectApp(editorDraft.path.trim());
+                }}
               />
               <button class="btn-secondary" onclick={browsePath}>Parcourir…</button>
             </div>
